@@ -2,7 +2,7 @@ import {AfterViewInit, Component, computed, effect, ElementRef, OnDestroy, signa
 import {toObservable} from '@angular/core/rxjs-interop';
 import {ActivatedRoute, Router} from '@angular/router';
 import {faBolt, faBook, faChartPie, faCircleQuestion, faCoins, faCrosshairs, faCubes, faFolderTree, faGear, faListCheck, faMap} from '@fortawesome/free-solid-svg-icons';
-import {combineLatest, debounceTime, distinctUntilChanged, filter, finalize, pairwise, skip, Subscription} from 'rxjs';
+import {combineLatest, debounceTime, distinctUntilChanged, filter, finalize, pairwise, skip, Subscription, tap} from 'rxjs';
 import {CodexNavigation} from '@src/Components/Codex/CodexNavigation';
 import {PanelCodexNavigation} from '@src/Components/Codex/PanelCodexNavigation';
 import {AddNodeDialogComponent} from '@src/Components/Planner/AddNode/AddNodeDialogComponent';
@@ -548,7 +548,7 @@ export class PlannerComponent implements AfterViewInit, OnDestroy, HotkeyItemSou
 		);
 
 		this.subscription.add(
-			this.plannerGraph.graphChanges.pipe(debounceTime(500)).subscribe(() => {
+			this.plannerGraph.graphChanges.pipe(tap(() => this.planManager.deferRemoteUpdates()), debounceTime(500)).subscribe(() => {
 				const planId = this.planManager.activePlanId();
 				if (planId !== null && planId === this.renderedPlanId) {
 					this.planManager.touchGraph(planId);
@@ -659,6 +659,10 @@ export class PlannerComponent implements AfterViewInit, OnDestroy, HotkeyItemSou
 				this.actions.setSolveError(null);
 				this.renderPlan(plan);
 			}),
+		);
+
+		this.subscription.add(
+			this.planManager.remotePlansChanged.subscribe(ids => this.refreshRemotePlan(ids)),
 		);
 
 		this.subscription.add(
@@ -1996,6 +2000,27 @@ export class PlannerComponent implements AfterViewInit, OnDestroy, HotkeyItemSou
 			return refreshed;
 		});
 		return changed ? {nodes, edges: graph.edges} : graph;
+	}
+
+	/** A remote update must replace the visible canvas too, or the next drag saves a stale graph. */
+	private refreshRemotePlan(planIds: string[]): void
+	{
+		const id = this.planManager.activePlanId();
+		if (id === null || !planIds.includes(id)) return;
+		this.cancelCalculation();
+		this.history.clear();
+		if (!this.graphContainerRef) return;
+		const plan = this.planManager.activePlan();
+		this.renderedPlanId = plan?.id ?? null;
+		this.plannerGraph.readOnly = plan !== null && this.planManager.isReadOnlyPlan(plan.id);
+		try {
+			const graph = plan?.graph ? this.planSerializer.reviveGraph(plan.graph) : {nodes: [], edges: []};
+			// Do not revive-and-save or reset the camera when applying someone else's snapshot.
+			this.plannerGraph.restore(this.graphContainerRef.nativeElement, graph, false);
+		} catch (error) {
+			console.error('Could not render the updated plan graph:', error);
+			this.plannerGraph.clear();
+		}
 	}
 
 	private refreshScrubbedGraph(planIds: string[]): void

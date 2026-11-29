@@ -25,6 +25,10 @@ export class VersionManager
 		connectivity: ConnectivityService,
 	)
 	{
+		localStore.changes.subscribe(() => {
+			if (!auth.isAuthenticated()) this.loadLocalVersions();
+		});
+
 		// What failed while offline reloads by itself once the connection is back.
 		toObservable(connectivity.online).pipe(skip(1), filter(online => online)).subscribe(() => {
 			if (this.api.versionsResource.error() !== undefined) {

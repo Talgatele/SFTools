@@ -128,7 +128,7 @@ test('offline edits survive closing the page and save when that browser reconnec
 	assert.equal(JSON.parse(server.entries[key].value).plans[0].id, 'offline');
 });
 
-test('stale devices cannot overwrite a newer save, and recovery preserves both copies', async t => {
+test('same-value conflicts automatically preserve both versions without reloading', async t => {
 	const server = serverFixture(t, {[key]: {value: store([plan('same', 'Original')]), revision: 1}});
 	const desktop = await server.storage();
 	const phone = await server.storage();
@@ -136,11 +136,11 @@ test('stale devices cannot overwrite a newer save, and recovery preserves both c
 	await desktop.flush();
 	phone.setItem(key, store([plan('same', 'Phone edit')]));
 	await phone.flush();
-	assert.equal(phone.state(), 'conflict');
-	assert.equal(JSON.parse(server.entries[key].value).plans[0].name, 'Desktop edit');
-	await phone.saveRecoveryCopy();
+	assert.equal(phone.state(), 'saved');
 	assert.deepEqual(JSON.parse(server.entries[key].value).plans.map(plan => plan.name), ['Desktop edit', 'Phone edit']);
-	assert.equal(server.reloads(), 1);
+	assert.ok(phone.recoveryNotice());
+	assert.equal(JSON.parse(server.entries[key].value).plans[0].id, 'same');
+	assert.equal(server.reloads(), 0);
 });
 
 test('a reopened browser keeps its unsaved draft in conflict if another device saved meanwhile', async t => {
@@ -221,4 +221,316 @@ test('production bootstrap refuses an unavailable private library instead of sil
 	const server = serverFixture(t);
 	server.offline = true;
 	await assert.rejects(createAppStorage(), /Network unavailable/);
+});
+
+test('background synchronization updates a second device without a reload', async t => {
+ const server = serverFixture(t);
+ const first = await server.storage();
+ const second = await server.storage();
+ const changed = [];
+ second.changes.subscribe(keys => changed.push(...keys));
+ first.setItem(key, store([plan('shared', 'New factory')]));
+ await first.flush();
+ await second.checkForUpdates();
+ assert.equal(second.getItem(key), first.getItem(key));
+ assert.deepEqual(changed, [key]);
+ assert.equal(server.reloads(), 0);
+ second.setItem(key, store([plan('shared', 'Second edit')]));
+ await second.flush();
+ assert.equal(second.state(), 'saved');
+});
+
+test('background synchronization never replaces unsaved local work', async t => {
+ const server = serverFixture(t);
+ const first = await server.storage();
+ const second = await server.storage();
+ first.setItem(key, store([plan('remote')]));
+ await first.flush();
+ second.setItem(key, store([plan('draft')]));
+ await second.checkForUpdates();
+ assert.equal(JSON.parse(second.getItem(key)).plans[0].id, 'draft');
+ await second.flush();
+ assert.equal(second.state(), 'saved');
+ assert.deepEqual(JSON.parse(server.entries[key].value).plans.map(p => p.id), ['remote', 'draft']);
+});
+
+test('independent plan edits from stale devices merge without losing either edit', async t => {
+ const server = serverFixture(t, {[key]: {value: store([plan('a'), plan('b')]), revision: 1}});
+ const first = await server.storage();
+ const second = await server.storage();
+ first.setItem(key, store([plan('a', 'First edit'), plan('b')]));
+ await first.flush();
+ second.setItem(key, store([plan('a'), plan('b', 'Second edit')]));
+ await second.flush();
+ assert.equal(second.state(), 'saved');
+ assert.deepEqual(JSON.parse(server.entries[key].value).plans.map(p => p.name), ['First edit', 'Second edit']);
+});
+
+test('a delayed background response cannot replace an edit saved while it was loading', async t => {
+ const server = serverFixture(t, {[key]: {value: store([plan('a')]), revision: 1}});
+ const storage = await server.storage();
+ const fetchNow = globalThis.fetch;
+ let release;
+ globalThis.fetch = async (url, options = {}) => {
+  const response = await fetchNow(url, options);
+  if (!options.method && String(url).includes('action=data')) await new Promise(resolve => { release = resolve; });
+  return response;
+ };
+ const checking = storage.checkForUpdates();
+ while (!release) await new Promise(resolve => setImmediate(resolve));
+ storage.setItem(key, store([plan('a', 'Saved during sync')]));
+ await storage.flush();
+ release();
+ await checking;
+ assert.equal(JSON.parse(storage.getItem(key)).plans[0].name, 'Saved during sync');
+});
+
+test('folder preferences survive refresh and remain separate on different browsers', async () => {
+ const {CollapsedSectionsService} = await import('../src/app/Components/Common/CollapsedSectionsService.ts');
+ const browser = new MemoryStorage();
+ const first = new CollapsedSectionsService(browser);
+ first.set('plans:folder-1', false);
+ const reopened = new CollapsedSectionsService(browser);
+ assert.equal(reopened.isOpen('plans:folder-1', true), false);
+ assert.equal(new CollapsedSectionsService(new MemoryStorage()).isOpen('plans:folder-1', true), true);
+});
+
+test('different graph edits, additions and folder moves merge without recovery copies', async t => {
+ const folder = (id, parentId = null) => ({id, name: id, parentId});
+ const graph = id => ({nodes: [{id, type: 'test'}], edges: []});
+ const initial = store([plan('a'), plan('b')], [folder('one'), folder('two')]);
+ const server = serverFixture(t, {[key]: {value: initial, revision: 1}});
+ const first = await server.storage(), second = await server.storage();
+ first.setItem(key, store([plan('a', 'a', {graph: graph('a-node')}), plan('b'), plan('new-first')], [folder('one'), folder('two')]));
+ second.setItem(key, store([plan('a'), plan('b', 'b', {graph: graph('b-node'), folderId: 'one'}), plan('new-second')], [folder('one', 'two'), folder('two')]));
+ await first.flush();
+ await second.flush();
+ const saved = JSON.parse(server.entries[key].value);
+ assert.deepEqual(saved.plans.map(p => p.id).sort(), ['a', 'b', 'new-first', 'new-second']);
+ assert.equal(saved.plans.find(p => p.id === 'a').graph.nodes[0].id, 'a-node');
+ assert.equal(saved.plans.find(p => p.id === 'b').graph.nodes[0].id, 'b-node');
+ assert.equal(saved.folders.find(f => f.id === 'one').parentId, 'two');
+ assert.equal(second.recoveryNotice(), '');
+ assert.equal(second.state(), 'saved');
+});
+
+test('a rename and a graph edit to the same plan combine without a copy', async t => {
+ const server = serverFixture(t, {[key]: {value: store([plan('a')]), revision: 1}});
+ const first = await server.storage(), second = await server.storage();
+ first.setItem(key, store([plan('a', 'New name')]));
+ second.setItem(key, store([plan('a', 'a', {graph: {nodes: [{id: 'node'}], edges: []}})]));
+ await first.flush();
+ await second.flush();
+ const saved = JSON.parse(server.entries[key].value);
+ assert.equal(saved.plans.length, 1);
+ assert.equal(saved.plans[0].name, 'New name');
+ assert.equal(saved.plans[0].graph.nodes[0].id, 'node');
+ assert.equal(second.recoveryNotice(), '');
+});
+
+test('deleting an unchanged plan while the other player edits another plan does not resurrect it', async t => {
+ const server = serverFixture(t, {[key]: {value: store([plan('a'), plan('b')]), revision: 1}});
+ const first = await server.storage(), second = await server.storage();
+ first.setItem(key, store([plan('a'), plan('b', 'Edited')]));
+ second.setItem(key, store([plan('b')]));
+ await first.flush();
+ await second.flush();
+ assert.deepEqual(JSON.parse(server.entries[key].value).plans.map(p => [p.id, p.name]), [['b', 'Edited']]);
+ assert.equal(second.recoveryNotice(), '');
+});
+
+test('a concurrent deletion never discards a newer edited plan', async t => {
+ const server = serverFixture(t, {[key]: {value: store([plan('a')]), revision: 1}});
+ const first = await server.storage(), second = await server.storage();
+ first.setItem(key, store([plan('a', 'Important work')]));
+ second.setItem(key, store());
+ await first.flush();
+ await second.flush();
+ assert.equal(JSON.parse(server.entries[key].value).plans[0].name, 'Important work');
+ assert.equal(second.state(), 'saved');
+ assert.match(second.recoveryNotice(), /deletion/);
+});
+
+test('automatic copies include subplans and remap graph links but exclude unrelated plans', async t => {
+ const graph = {nodes: [{id: 'node', type: 'subplan', subplanId: 'child'}], edges: []};
+ const base = [plan('root', 'Original', {graph}), plan('child', 'Child', {parentPlanId: 'root'}), plan('unrelated')];
+ const server = serverFixture(t, {[key]: {value: store(base), revision: 1}});
+ const first = await server.storage(), second = await server.storage();
+ first.setItem(key, store(base.map(p => p.id === 'root' ? {...p, name: 'Remote'} : p)));
+ second.setItem(key, store(base.map(p => p.id === 'root' ? {...p, name: 'Local'} : p)));
+ await first.flush();
+ await second.flush();
+ const saved = JSON.parse(server.entries[key].value);
+ const copy = saved.plans.find(p => p.name === 'Local');
+ const child = saved.plans.find(p => p.parentPlanId === copy.id);
+ assert.equal(saved.plans.length, 5);
+ assert.equal(saved.plans.filter(p => p.name === 'unrelated').length, 1);
+ assert.equal(copy.graph.nodes[0].subplanId, child.id);
+ assert.equal(saved.folders.find(f => f.id === copy.folderId).name, 'Concurrent edits (saved automatically)');
+ assert.equal(second.state(), 'saved');
+});
+
+test('offline drafts retain their merge baseline across refresh and rejoin automatically', async t => {
+ const server = serverFixture(t, {[key]: {value: store([plan('a'), plan('b')]), revision: 1}});
+ const browser = new MemoryStorage();
+ const first = await server.storage(), second = await server.storage(browser);
+ server.offline = true;
+ second.setItem(key, store([plan('a'), plan('b', 'Offline work')]));
+ await second.flush();
+ second.dispose();
+ server.offline = false;
+ first.setItem(key, store([plan('a', 'Online work'), plan('b')]));
+ await first.flush();
+ const reopened = await server.storage(browser);
+ assert.equal(reopened.state(), 'saved');
+ assert.deepEqual(JSON.parse(server.entries[key].value).plans.map(p => p.name), ['Online work', 'Offline work']);
+ assert.equal(reopened.recoveryNotice(), '');
+});
+
+test('overlapping offline edits automatically preserve a copy after refreshing', async t => {
+ const server = serverFixture(t, {[key]: {value: store([plan('a')]), revision: 1}});
+ const browser = new MemoryStorage();
+ const first = await server.storage(), second = await server.storage(browser);
+ server.offline = true;
+ second.setItem(key, store([plan('a', 'Offline work')]));
+ await second.flush();
+ second.dispose();
+ server.offline = false;
+ first.setItem(key, store([plan('a', 'Online work')]));
+ await first.flush();
+ const reopened = await server.storage(browser);
+ assert.equal(reopened.state(), 'saved');
+ assert.deepEqual(JSON.parse(server.entries[key].value).plans.map(p => p.name), ['Online work', 'Offline work']);
+ assert.ok(reopened.recoveryNotice());
+ assert.equal(server.reloads(), 0);
+});
+
+test('an acknowledgement lost before a newer local edit does not produce a false conflict copy', async t => {
+ const server = serverFixture(t, {[key]: {value: store([plan('a')]), revision: 1}});
+ const storage = await server.storage();
+ const originalFetch = globalThis.fetch;
+ let loseAcknowledgement = true;
+ globalThis.fetch = async (url, options = {}) => {
+  const response = await originalFetch(url, options);
+  if (options.method === 'PUT' && loseAcknowledgement && response.ok) {
+   loseAcknowledgement = false;
+   storage.setItem(key, store([plan('a', 'Newer edit')]));
+   throw new TypeError('Acknowledgement lost');
+  }
+  return response;
+ };
+ storage.setItem(key, store([plan('a', 'First edit')]));
+ await storage.flush();
+ assert.equal(storage.state(), 'offline');
+ await storage.flush();
+ assert.equal(storage.state(), 'saved');
+ assert.deepEqual(JSON.parse(server.entries[key].value).plans.map(p => p.name), ['Newer edit']);
+ assert.equal(storage.recoveryNotice(), '');
+});
+
+test('polling is scheduled every ten seconds', async t => {
+ const server = serverFixture(t);
+ const originalInterval = globalThis.setInterval;
+ const periods = [];
+ globalThis.setInterval = (callback, period, ...args) => { periods.push(period); return originalInterval(callback, period, ...args); };
+ t.after(() => { globalThis.setInterval = originalInterval; });
+ await server.storage();
+ assert.deepEqual(periods, [10000]);
+});
+
+test('three-way merging rejects folder cycles and graph/input combinations', async () => {
+ const {mergeLibraryChanges} = await import('../src/app/Model/Storage/LibraryMerge.ts');
+ const folders = [{id: 'a', parentId: null}, {id: 'b', parentId: null}];
+ assert.equal(mergeLibraryChanges(key, store([], folders), store([], [{...folders[0], parentId: 'b'}, folders[1]]), store([], [folders[0], {...folders[1], parentId: 'a'}])), null);
+ const base = plan('a', 'a', {settings: {rate: 1}, graph: {nodes: [], edges: []}});
+ const local = {...base, settings: {rate: 2}};
+ const remote = {...base, graph: {nodes: [{id: 'new'}], edges: []}};
+ assert.equal(mergeLibraryChanges(key, store([base]), store([local]), store([remote])), null);
+});
+
+test('a remote deletion keeps edited local work in a new tree without resurrecting the deleted ID', async t => {
+ const server = serverFixture(t, {[key]: {value: store([plan('a')]), revision: 1}});
+ const first = await server.storage(), second = await server.storage();
+ first.setItem(key, store());
+ second.setItem(key, store([plan('a', 'Local work')]));
+ await first.flush();
+ await second.flush();
+ const saved = JSON.parse(server.entries[key].value);
+ assert.equal(saved.plans.length, 1);
+ assert.notEqual(saved.plans[0].id, 'a');
+ assert.equal(saved.plans[0].name, 'Local work');
+ assert.equal(saved.folders.find(f => f.id === saved.plans[0].folderId).name, 'Concurrent edits (saved automatically)');
+ assert.equal(second.state(), 'saved');
+});
+
+test('automatic recovery survives another device saving again during reconciliation', async t => {
+ const server = serverFixture(t, {[key]: {value: store([plan('a')]), revision: 1}});
+ const first = await server.storage(), second = await server.storage();
+ first.setItem(key, store([plan('a', 'Remote 1')]));
+ second.setItem(key, store([plan('a', 'Local work')]));
+ await first.flush();
+ const originalFetch = globalThis.fetch;
+ let race = true;
+ globalThis.fetch = async (url, options = {}) => {
+  if (options.method === 'PUT' && JSON.parse(options.body).revision === 2 && race) {
+   race = false;
+   server.entries[key] = {value: store([plan('a', 'Remote 2')]), revision: 3};
+  }
+  return originalFetch(url, options);
+ };
+ await second.flush();
+ const saved = JSON.parse(server.entries[key].value);
+ assert.deepEqual(saved.plans.map(p => p.name), ['Remote 2', 'Local work']);
+ assert.equal(saved.folders.length, 1);
+ assert.equal(second.state(), 'saved');
+});
+
+test('simultaneous custom-version additions merge and notify the other browser', async t => {
+ const versionKey = 'sftools.customVersions';
+ const server = serverFixture(t, {[versionKey]: {value: '["base"]', revision: 1}});
+ const first = await server.storage(), second = await server.storage();
+ first.setItem(versionKey, '["base","first"]');
+ second.setItem(versionKey, '["base","second"]');
+ await first.flush();
+ await second.flush();
+ assert.deepEqual(JSON.parse(server.entries[versionKey].value), ['base', 'first', 'second']);
+ await first.checkForUpdates();
+ assert.equal(first.getItem(versionKey), second.getItem(versionKey));
+ assert.equal(second.recoveryNotice(), '');
+});
+
+test('incoming snapshots wait until a local graph gesture has finished its debounce', async t => {
+ const server = serverFixture(t, {[key]: {value: store([plan('a')]), revision: 1}});
+ const first = await server.storage(), second = await server.storage();
+ let now = 100000;
+ t.mock.method(Date, 'now', () => now);
+ first.setItem(key, store([plan('a', 'Remote edit')]));
+ await first.flush();
+ second.deferRemoteUpdates();
+ await second.checkForUpdates();
+ assert.equal(JSON.parse(second.getItem(key)).plans[0].name, 'a');
+ now += 1001;
+ await second.checkForUpdates();
+ assert.equal(JSON.parse(second.getItem(key)).plans[0].name, 'Remote edit');
+});
+
+test('reconciliation waits for gesture edits that have not reached the save queue yet', async t => {
+ const server = serverFixture(t, {[key]: {value: store([plan('a'), plan('b')]), revision: 1}});
+ const first = await server.storage(), second = await server.storage();
+ let now = 100000;
+ t.mock.method(Date, 'now', () => now);
+ first.setItem(key, store([plan('a', 'Remote edit'), plan('b')]));
+ await first.flush();
+ second.setItem(key, store([plan('a'), plan('b', 'Local edit')]));
+ second.deferRemoteUpdates();
+ await second.flush();
+ assert.equal(second.state(), 'saving');
+ // The existing gesture debounce now queues the newest graph.
+ second.setItem(key, store([plan('a'), plan('b', 'Local edit', {graph: {nodes: [{id: 'dragged', x: 10}], edges: []}})]));
+ now += 1001;
+ await second.flush();
+ const saved = JSON.parse(server.entries[key].value);
+ assert.equal(saved.plans.find(p => p.id === 'a').name, 'Remote edit');
+ assert.equal(saved.plans.find(p => p.id === 'b').graph.nodes[0].x, 10);
+ assert.equal(second.recoveryNotice(), '');
 });

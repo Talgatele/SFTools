@@ -9,6 +9,10 @@ import {SharedAppStorage} from '@src/Model/Storage/SharedAppStorage';
 		@if (library; as storage) {
 			<div class="library-status shadow-sm" [class.problem]="storage.state() !== 'saved' && storage.state() !== 'saving'">
 				<span role="status" aria-live="polite">{{ storage.message() }}</span>
+				@if (storage.recoveryNotice()) {
+					<span class="text-warning" role="status">{{ storage.recoveryNotice() }}</span>
+					<button type="button" class="btn btn-sm btn-link text-reset p-0" (click)="storage.recoveryNotice.set('')">Dismiss</button>
+				}
 				@if (!storage.browserBackupAvailable()) {
 					<span class="text-warning">Browser backup is full. Keep this page open until saved.</span>
 				}
@@ -19,7 +23,7 @@ import {SharedAppStorage} from '@src/Model/Storage/SharedAppStorage';
 					@if (storage.state() === 'offline' || storage.state() === 'error') {
 						<button type="button" class="btn btn-sm btn-outline-light" (click)="storage.retry()">Retry save</button>
 					}
-					@if (storage.state() === 'signed-out' || storage.state() === 'conflict') {
+					@if (storage.state() === 'signed-out') {
 						<button type="button" class="btn btn-sm btn-outline-light" (click)="storage.signIn()">Sign in again</button>
 					}
 					@if (storage.state() === 'conflict') {

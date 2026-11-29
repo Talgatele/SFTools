@@ -1,13 +1,14 @@
 import {signal} from '@angular/core';
 import {AppStorage} from '@src/Model/Storage/AppStorage';
 import {BrowserAppStorage} from '@src/Model/Storage/BrowserAppStorage';
+import {mergeLibraryChanges, preserveConcurrentEdits} from '@src/Model/Storage/LibraryMerge';
 import {mergeLibraryImport} from '@src/Model/Storage/LibraryImport';
 import {LibrarySession, libraryError, libraryRequest, showLibraryLogin} from '@src/Model/Storage/LibrarySession';
 
 export interface LibraryEntry {value: string | null; revision: number;}
 export interface LibrarySnapshot {instance: string; entries: Record<string, LibraryEntry>;}
 type SaveState = 'saved' | 'saving' | 'offline' | 'conflict' | 'signed-out' | 'error' | 'updated';
-interface BrowserJournal {instance: string; dirty: Record<string, string | null>; revisions: Record<string, number>;}
+interface BrowserJournal {instance: string; dirty: Record<string, string | null>; revisions: Record<string, number>; baselines?: Record<string, string | null>; attempts?: Record<string, LibraryEntry>;}
 const JOURNAL = 'sftools.serverLibrary.journal';
 
 export function isLibraryKey(key: string): boolean
@@ -21,14 +22,20 @@ export class SharedAppStorage extends AppStorage
 	public readonly state = signal<SaveState>('saved');
 	public readonly message = signal('Plans saved to server');
 	public readonly browserBackupAvailable = signal(true);
+	public readonly recoveryNotice = signal('');
 	private readonly values = new Map<string, string | null>();
 	private readonly revisions: Record<string, number> = {};
+	private readonly baselines = new Map<string, string | null>();
 	private readonly pending = new Map<string, string | null>();
+	private readonly attempts = new Map<string, LibraryEntry>();
 	private inFlight: Promise<void> | null = null;
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	private instance = '';
 	private poll: ReturnType<typeof setInterval> | null = null;
 	private disposed = false;
+	private checking = false;
+	private editGeneration = 0;
+	private updatesDeferredUntil = 0;
 	private readonly onOnline = (): void => this.retry();
 	private readonly onFocus = (): void => { void this.checkForUpdates(); };
 	private readonly onUnload = (event: BeforeUnloadEvent): void => {
@@ -49,6 +56,7 @@ export class SharedAppStorage extends AppStorage
 		const local = new Map(this.browser.keys('sftools.').filter(isLibraryKey).map(key => [key, this.browser.getItem(key)]));
 		for (const [key, entry] of Object.entries(snapshot.entries)) {
 			this.values.set(key, entry.value);
+			this.baselines.set(key, entry.value);
 			this.revisions[key] = entry.revision;
 		}
 		if (journal?.instance === this.instance) {
@@ -60,10 +68,27 @@ export class SharedAppStorage extends AppStorage
 				this.values.set(key, value);
 				this.pending.set(key, value);
 				const baseline = journal.revisions?.[key] ?? 0;
-				if (baseline !== (this.revisions[key] ?? 0)) {
-					this.setState('conflict', 'Another device changed these plans while this browser had unsaved edits.');
+				const attempt = journal.attempts?.[key];
+				if (attempt && attempt.value === snapshot.entries[key]?.value && attempt.revision + 1 === snapshot.entries[key]?.revision) {
+					// The last request committed before its acknowledgement was lost.
+					continue;
 				}
-				// Keep the draft's original revision across further restarts until explicitly recovered.
+				const savedBase = journal.baselines?.[key];
+				if (baseline === (this.revisions[key] ?? 0)) {
+					// The current server value is exactly the draft's original revision.
+					this.baselines.set(key, snapshot.entries[key]?.value ?? null);
+				} else if (savedBase === null || typeof savedBase === 'string') {
+					const merged = this.reconcile(key, savedBase, value, snapshot.entries[key]?.value ?? null);
+					if (merged !== null) {
+						this.values.set(key, merged);
+						this.pending.set(key, merged);
+						continue;
+					}
+					this.baselines.set(key, savedBase);
+				} else this.baselines.delete(key);
+				if (baseline !== (this.revisions[key] ?? 0)) {
+					this.setState('conflict', 'Both players changed the same value. Your edits are safe on this device; save a recovery copy to keep both versions.');
+				}
 				this.revisions[key] = baseline;
 			}
 		} else {
@@ -86,7 +111,7 @@ export class SharedAppStorage extends AppStorage
 		window.addEventListener('online', this.onOnline);
 		window.addEventListener('focus', this.onFocus);
 		window.addEventListener('beforeunload', this.onUnload);
-		this.poll = setInterval(this.onFocus, 30000);
+		this.poll = setInterval(this.onFocus, 10000);
 	}
 
 	public dispose(): void
@@ -97,6 +122,12 @@ export class SharedAppStorage extends AppStorage
 		window.removeEventListener('online', this.onOnline);
 		window.removeEventListener('focus', this.onFocus);
 		window.removeEventListener('beforeunload', this.onUnload);
+	}
+
+	public override deferRemoteUpdates(): void
+	{
+		this.editGeneration++;
+		this.updatesDeferredUntil = Date.now() + 1000;
 	}
 
 	public reloadLibrary(): void
@@ -132,6 +163,7 @@ export class SharedAppStorage extends AppStorage
 	private queue(key: string, value: string | null): void
 	{
 		if (this.values.get(key) === value) return;
+		this.editGeneration++;
 		this.values.set(key, value);
 		this.pending.set(key, value);
 		this.backup();
@@ -154,6 +186,7 @@ export class SharedAppStorage extends AppStorage
 		if (conflicted) return;
 		this.setState('saving', 'Saving plans to server…');
 		await this.flush();
+		await this.checkForUpdates();
 	}
 
 	public async logout(): Promise<void>
@@ -182,6 +215,8 @@ export class SharedAppStorage extends AppStorage
 				this.values.set(key, merged);
 				this.pending.set(key, merged);
 				this.revisions[key] = remote?.revision ?? 0;
+				this.baselines.set(key, remote?.value ?? null);
+				this.attempts.delete(key);
 			}
 			this.backup();
 			this.setState('saving', 'Saving a recovery copy…');
@@ -221,6 +256,8 @@ export class SharedAppStorage extends AppStorage
 				this.values.set(key, merged);
 				this.pending.set(key, merged);
 				this.revisions[key] = latest.entries[key]?.revision ?? 0;
+				this.baselines.set(key, latest.entries[key]?.value ?? null);
+				this.attempts.delete(key);
 			}
 			this.backup();
 			this.setState('saving', 'Importing library backup…');
@@ -243,9 +280,14 @@ export class SharedAppStorage extends AppStorage
 
 	private async sendPending(): Promise<void>
 	{
+		let collisions = 0;
 		while (this.pending.size > 0) {
 			const [key, value] = this.pending.entries().next().value!;
 			this.setState('saving', 'Saving plans to server…');
+			const previousAttempt = this.attempts.get(key);
+			const attemptedRevision = this.revisions[key] ?? 0;
+			if (!previousAttempt) this.attempts.set(key, {value, revision: attemptedRevision});
+			this.backup();
 			try {
 				const response = await libraryRequest('data', {
 					method: 'PUT', headers: {'Content-Type': 'application/json', 'X-SFTOOLS-CSRF': this.session.csrf ?? ''},
@@ -253,13 +295,44 @@ export class SharedAppStorage extends AppStorage
 				});
 				if (!response.ok) {
 					const message = await libraryError(response);
-					if (response.status === 409) { this.setState('conflict', message); return; }
+					if (response.status === 409) {
+						// Yield under sustained contention; the journal retains every pending edit.
+						if (++collisions > 5) {
+							if (!this.disposed) this.timer = setTimeout(() => { this.timer = null; this.retry(); }, 1000);
+							return;
+						}
+						const latest = await this.snapshot();
+						if (Date.now() < this.updatesDeferredUntil) {
+							if (!this.disposed) this.timer = setTimeout(() => { this.timer = null; this.retry(); }, 1000);
+							return;
+						}
+						const remote = latest.entries[key];
+						const currentDraft = this.pending.get(key) ?? null;
+						const acknowledged = previousAttempt && previousAttempt.value === remote?.value
+							&& previousAttempt.revision + 1 === remote?.revision;
+						const merged = latest.instance === this.instance
+							? (this.baselines.has(key) || (this.revisions[key] ?? 0) === 0
+								? (acknowledged ? currentDraft : this.reconcile(key, this.baselines.get(key) ?? null, currentDraft, remote?.value ?? null)) : null) : null;
+						if (merged !== null) {
+							this.values.set(key, merged);
+							this.pending.set(key, merged);
+							this.revisions[key] = remote?.revision ?? 0;
+							this.baselines.set(key, remote?.value ?? null);
+							this.attempts.delete(key);
+							this.backup();
+							this.changes.next([key]);
+							continue;
+						}
+						this.setState('conflict', 'These edits could not be combined safely. Your draft is still on this device; save a recovery copy to keep both versions.'); return;
+					}
 					if (response.status === 401 || response.status === 403) { this.setState('signed-out', message); return; }
 					if (response.status >= 400 && response.status < 500) { this.setState('error', message); return; }
 					throw new Error(message);
 				}
 				const result = await response.json() as {revision: number};
 				this.revisions[key] = result.revision;
+				this.baselines.set(key, value);
+				this.attempts.delete(key);
 				if (this.pending.get(key) === value) this.pending.delete(key);
 				this.backup();
 			} catch (error) {
@@ -278,26 +351,67 @@ export class SharedAppStorage extends AppStorage
 		return response.json() as Promise<LibrarySnapshot>;
 	}
 
-	private async checkForUpdates(): Promise<void>
+	public async checkForUpdates(): Promise<void>
 	{
-		if (this.disposed || this.pending.size > 0 || this.inFlight !== null || this.state() === 'signed-out') return;
+		if (this.disposed || Date.now() < this.updatesDeferredUntil || this.checking || this.pending.size > 0 || this.inFlight !== null || this.state() === 'signed-out' || this.state() === 'conflict') return;
+		this.checking = true;
+		const generation = this.editGeneration;
 		try {
-			const response = await libraryRequest('revisions');
-			if (response.status === 401) { this.setState('signed-out', 'Sign in again to keep accessing your server library.'); return; }
+			const response = await libraryRequest('data');
+			if (response.status === 401 || response.status === 403) { this.setState('signed-out', 'Sign in again to keep accessing your server library.'); return; }
 			if (!response.ok) return;
-			const latest = await response.json() as {instance: string; entries: Record<string, number>};
-			if (this.pending.size > 0) return;
-			if (latest.instance !== this.instance || Object.entries(latest.entries).some(([key, revision]) => revision !== this.revisions[key])) {
-				this.setState('updated', 'Plans changed on another device. Refresh your library to see them.');
+			const latest = await response.json() as LibrarySnapshot;
+			// An edit may have started AND finished saving during this request.
+			if (this.disposed || generation !== this.editGeneration || this.pending.size > 0 || this.inFlight !== null) return;
+			if (latest.instance !== this.instance) {
+				this.setState('conflict', 'The server library was replaced. Download a backup or save your edits as a recovery copy before continuing.');
+				return;
 			}
-		} catch { /* A failed background check must not discard an already loaded library. */ }
+			if (!latest.entries || typeof latest.entries !== 'object' || Array.isArray(latest.entries)) return;
+			const changed: string[] = [];
+			// Validate the entire response before touching the loaded library.
+			for (const [key, entry] of Object.entries(latest.entries)) {
+				if (!isLibraryKey(key) || !entry || !Number.isSafeInteger(entry.revision) || entry.revision < 0
+					|| (entry.value !== null && typeof entry.value !== 'string')) return;
+				if (entry.value !== null) JSON.parse(entry.value);
+			}
+			for (const key of new Set([...this.values.keys(), ...Object.keys(latest.entries)])) {
+				const entry = latest.entries[key];
+				const value = entry?.value ?? null;
+				if ((this.values.get(key) ?? null) !== value) changed.push(key);
+				this.values.set(key, value);
+				this.baselines.set(key, value);
+				this.revisions[key] = entry?.revision ?? 0;
+			}
+			this.backup();
+			if (changed.length > 0) this.changes.next(changed);
+			this.setState('saved', 'Plans saved to server � syncing every 10 seconds');
+		} catch { /* Keep the loaded library and drafts intact when a background request fails. */ }
+		finally { this.checking = false; }
+	}
+
+	private reconcile(key: string, base: string | null, draft: string | null, remote: string | null): string | null
+	{
+		const merged = mergeLibraryChanges(key, base, draft, remote);
+		if (merged !== null || draft === null) return merged;
+		const changed = preserveConcurrentEdits(key, base, draft);
+		if (changed === null) return null;
+		const selected = JSON.parse(changed);
+		const hasCopies = selected.plans.length > 0 || selected.folders.length > 0;
+		const recovered = hasCopies
+			? mergeLibraryImport(key, changed, remote, 'Concurrent edits (saved automatically)', true)
+			: remote ?? JSON.stringify({plans: [], folders: []});
+		this.recoveryNotice.set(hasCopies
+			? 'Overlapping edits were preserved automatically in the Concurrent edits folder. Both versions are kept; conflicting deletions were not applied.'
+			: 'Another player edited a plan you deleted. Their newer work was kept; the conflicting deletion was not applied.');
+		return recovered;
 	}
 
 	private backup(): void
 	{
 		try {
 			// One atomic localStorage write contains the actual unsaved values and their base revisions.
-			this.browser.setItem(JOURNAL, JSON.stringify({instance: this.instance, dirty: Object.fromEntries(this.pending), revisions: this.revisions}));
+			this.browser.setItem(JOURNAL, JSON.stringify({instance: this.instance, dirty: Object.fromEntries(this.pending), revisions: this.revisions, baselines: Object.fromEntries([...this.baselines].filter(([key]) => this.pending.has(key))), attempts: Object.fromEntries([...this.attempts].filter(([key]) => this.pending.has(key)))}));
 			// Once the server has accepted everything, the old browser-only copies are redundant.
 			if (this.pending.size === 0) for (const key of this.browser.keys('sftools.').filter(isLibraryKey)) this.browser.removeItem(key);
 			this.browserBackupAvailable.set(true);
@@ -325,4 +439,10 @@ export async function createAppStorage(): Promise<AppStorage>
 	const storage = new SharedAppStorage(session);
 	await storage.initialize();
 	return storage;
+}
+
+/** Backwards-compatible helper for callers merging plan libraries. */
+export function mergeIndependentPlans(base: string | null, local: string | null, remote: string | null): string | null
+{
+	return mergeLibraryChanges('sftools.plans', base, local, remote);
 }

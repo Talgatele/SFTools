@@ -108,6 +108,9 @@ export class PlanManager extends SyncableService<PlanStore>
 		return versionId !== null && this.loadedVersionIdSignal() === versionId;
 	});
 
+	private readonly remotePlansChangedSubject = new Subject<string[]>();
+	public readonly remotePlansChanged = this.remotePlansChangedSubject.asObservable();
+
 	private readonly scrubbedGraphsSubject = new Subject<string[]>();
 	public readonly scrubbedGraphs: Observable<string[]> = this.scrubbedGraphsSubject.asObservable();
 
@@ -124,7 +127,7 @@ export class PlanManager extends SyncableService<PlanStore>
 		plannerLocation: PlannerLocationService,
 		private readonly settingsManager: SettingsManager,
 		private readonly labels: PlanLabelAssigner,
-		storage: AppStorage,
+		private readonly storage: AppStorage,
 	)
 	{
 		const localBackend = new LocalPlanStoreBackend(storage, versionManager, plannerLocation);
@@ -139,6 +142,20 @@ export class PlanManager extends SyncableService<PlanStore>
 			'plans',
 		);
 		this.localPlanBackend = localBackend;
+		storage.changes.subscribe(keys => {
+			const versionId = versionManager.activeVersion()?.id;
+			if (versionId && keys.includes('sftools.plans.' + versionId)) {
+				if (authService.isAuthenticated()) this.refreshLocalStore();
+				else {
+					const previous = new Map(this.plans().map(plan => [plan.id, JSON.stringify(plan)]));
+					this.reload();
+					const current = new Map(this.plans().map(plan => [plan.id, JSON.stringify(plan)]));
+					const changed = [...new Set([...previous.keys(), ...current.keys()])]
+						.filter(id => previous.get(id) !== current.get(id));
+					if (changed.length > 0) this.remotePlansChangedSubject.next(changed);
+				}
+			}
+		});
 		// A localStorage load settles synchronously inside super(), before onLoaded can reach the signal.
 		if (this.loaded()) {
 			this.loadedVersionIdSignal.set(versionManager.activeVersion()?.id ?? null);
@@ -867,6 +884,11 @@ export class PlanManager extends SyncableService<PlanStore>
 	}
 
 	/** The canvas mutates the graph in place, so a fresh plan identity is enough. */
+	public deferRemoteUpdates(): void
+	{
+		this.storage.deferRemoteUpdates();
+	}
+
 	public touchGraph(planId: string): void
 	{
 		if (this.isReadOnlyPlan(planId)) return;

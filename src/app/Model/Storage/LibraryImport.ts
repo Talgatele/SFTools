@@ -1,7 +1,7 @@
 import {PlanStore} from '@src/Model/Planner/PlanStore';
 
 /** Import browser data without overwriting a server plan. Differing IDs are preserved as a separate tree. */
-export function mergeLibraryImport(key: string, local: string, remote: string | null): string
+export function mergeLibraryImport(key: string, local: string, remote: string | null, groupName = 'Imported browser plans', forceCopy = false): string
 {
 	if (key === 'sftools.customVersions') {
 		const source: unknown = JSON.parse(local);
@@ -15,10 +15,10 @@ export function mergeLibraryImport(key: string, local: string, remote: string | 
 	const folders = source.folders ?? [];
 	const plans = source.plans ?? [];
 	if ([...folders, ...plans].some(entry => entry === null || typeof entry.id !== 'string')) throw new Error('A browser plan has an invalid ID. Its original copy has been retained.');
-	if (remote === null) return JSON.stringify({folders, plans});
-	const target = JSON.parse(remote) as PlanStore;
+	if (remote === null && !forceCopy) return JSON.stringify({folders, plans});
+	const target = (remote === null ? {folders: [], plans: []} : JSON.parse(remote)) as PlanStore;
 	const existing = new Map([...target.folders, ...target.plans].map(entry => [entry.id, JSON.stringify(entry)]));
-	const conflict = [...folders, ...plans].some(entry => existing.has(entry.id) && existing.get(entry.id) !== JSON.stringify(entry));
+	const conflict = forceCopy || [...folders, ...plans].some(entry => existing.has(entry.id) && existing.get(entry.id) !== JSON.stringify(entry));
 	if (!conflict) {
 		return JSON.stringify({
 			folders: [...target.folders, ...folders.filter(entry => !existing.has(entry.id))],
@@ -27,7 +27,7 @@ export function mergeLibraryImport(key: string, local: string, remote: string | 
 	}
 	const ids = new Map([...folders, ...plans].map(entry => [entry.id, crypto.randomUUID()]));
 	const groupId = crypto.randomUUID();
-	const group = {id: groupId, name: 'Imported browser plans', parentId: null, settings: null, fixedGroups: [], resourcePool: false, revision: null};
+	const group = {id: groupId, name: groupName, parentId: null, settings: null, fixedGroups: [], resourcePool: false, revision: null};
 	const importedFolders = folders.map(folder => ({...folder, id: ids.get(folder.id)!, parentId: folder.parentId === null ? groupId : ids.get(folder.parentId) ?? groupId}));
 	const importedPlans = plans.map(plan => ({
 		...plan,

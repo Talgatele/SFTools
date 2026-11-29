@@ -42,18 +42,31 @@ the library on your own server.
 
 Edits save automatically after a short debounce. The status panel distinguishes saving,
 saved, connection errors and expired sessions. Wait for **Plans saved to server** before
-switching devices. A new page loads the latest server data. An already-open page checks for
-newer revisions on focus and every 30 seconds, then offers **Refresh library**; it does not
-discard an unfinished dialog by automatically reloading the page.
+switching devices. An already-open page syncs on focus and every 10 seconds, updating
+plans and the visible canvas without a page reload. Folder open/closed preferences survive
+refresh and sign-in separately in each browser. Graph gestures finish their save debounce
+before incoming data can replace the visible graph.
 
-Saving includes a revision check. If another device changed the same game-version library,
-the stale write is rejected. **Save my edits as a copy** preserves your edits in the current
-server library rather than overwriting the other device's work. It may copy the associated
-tree, including unchanged plans, to preserve references safely. Stale deletes are not applied
-over another device's newer edits.
+Saving includes an atomic revision check. When another device has saved since this browser's
+last sync, the app merges changes by plan/folder ID against the last shared version and retries.
+Changes to different plans, new plans, folder moves, and safe deletions combine automatically.
+Compatible fields such as one player's rename and another player's graph edit also combine.
+A stale deletion never discards another player's newer edits.
+
+If both players change the same value, or calculations cannot safely be combined, alternate
+local trees are saved automatically under **Concurrent edits (saved automatically)** with new
+IDs and intact subplan references. A dismissible notice explains what happened. Only affected
+trees and their dependencies are copied; unrelated plans are not duplicated. The original server
+version remains intact. This avoids asking either player to click a recovery button during normal
+concurrent use. A remote graph change also cancels calculations and clears undo history based on
+the older graph, preventing those from overwriting the newer version.
+
+**Save my edits as a copy** remains available for legacy unsaved drafts without merge history,
+a replaced server library, or data that cannot be combined safely.
 
 Unsaved edits are journaled in that browser and retried when the connection returns. A
-reloaded browser recovers its unsaved draft and still checks for conflicts. If browser storage
+reloaded browser recovers its unsaved draft and its merge baseline, so it can rejoin concurrent
+work automatically. Lost save acknowledgements are retried without creating unnecessary copies. If browser storage
 is full, the app warns you: keep the page open until the server save succeeds or use
 **Download backup**. A failed initial server load stops startup rather than pretending an
 empty or browser-only library is the server's data. Initial sign-in requires a working server.

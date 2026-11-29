@@ -1,3 +1,4 @@
+import {filter} from 'rxjs';
 import {Injectable} from '@angular/core';
 import {AppStorage} from '@src/Model/Storage/AppStorage';
 
@@ -10,6 +11,8 @@ export class LocalCustomVersionsService
 	public constructor(private readonly storage: AppStorage)
 	{
 	}
+
+	public get changes() { return this.storage.changes.pipe(filter(keys => keys.includes(STORAGE_KEY))); }
 
 	public list(): string[]
 	{
