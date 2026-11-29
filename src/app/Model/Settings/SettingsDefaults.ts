@@ -43,7 +43,7 @@ export class SettingsDefaults
 			showNodeBuildingIcons: true,
 			showSubplanItemIcons: true,
 			showSloopCornerIcon: true,
-			machineDisplay: 'total-and-groups',
+			machineDisplay: 'output-groups',
 			nodeScale: 1,
 			edgeScale: 1,
 			// Renamed from nodeColors/nodeFillStrength when the old tools' look became the default; see normalize().
@@ -109,9 +109,9 @@ export class SettingsDefaults
 	 * ever saved a setting. They are read until the next save: values still equal to the launch look give way to the new default,
 	 * changed ones carry over.
 	 */
-	private static normalizeGraph(data: (Partial<GraphSettings> & LegacyGraphSettings) | null): GraphSettings
+	private static normalizeGraph(data: (Partial<Omit<GraphSettings, 'machineDisplay'>> & LegacyGraphSettings) | null): GraphSettings
 	{
-		const {nodeColors: legacyColors, nodeFillStrength: legacyFill, ...graph} = data ?? {};
+		const {nodeColors: legacyColors, nodeFillStrength: legacyFill, machineDisplay, ...graph} = data ?? {};
 		const defaults = SettingsDefaults.SETTINGS.graph;
 		let colors = graph.nodeAccentColors;
 		let fill = graph.nodeFillAmount;
@@ -127,6 +127,8 @@ export class SettingsDefaults
 		return {
 			...defaults,
 			...graph,
+			// Older browsers saved the former default even when the user never picked it.
+			machineDisplay: machineDisplay === 'total-and-groups' ? defaults.machineDisplay : machineDisplay ?? defaults.machineDisplay,
 			nodeAccentColors: {...defaults.nodeAccentColors, ...(colors ?? {})},
 			nodeFillAmount: fill ?? defaults.nodeFillAmount,
 		};

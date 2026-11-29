@@ -99,7 +99,12 @@ export class SettingsGraphComponent
 
 	public readonly machineDisplayOptions: {value: MachineDisplayMode; label: string; description: string}[] = [
 		{
-			value: 'total-and-groups',
+			value: 'output-groups',
+			label: 'Groups by output connection',
+			description: 'Suggest machines for each output connection, using the configured clock speed wherever possible.',
+		},
+		{
+			value: 'stored-groups',
 			label: 'Machine total and groups',
 			description: 'The number of machines to build, then one line for each machine group.',
 		},
@@ -164,6 +169,8 @@ export class SettingsGraphComponent
 	public get previewBoldLine(): string
 	{
 		switch (this.graph.machineDisplay) {
+			case 'output-groups':
+				return '4× Constructor · Suggested groups';
 			case 'decimal':
 				return `${this.rateFormatter.machineCount(3.85)}× Constructor @ ${this.rateFormatter.clock(150)}%`;
 			case 'percent':
@@ -177,6 +184,10 @@ export class SettingsGraphComponent
 
 	public get previewGroupLines(): string[]
 	{
+		if (this.graph.machineDisplay === 'output-groups') {
+			return [`2×${this.rateFormatter.clock(100)}% + 1×${this.rateFormatter.clock(75)}% → 55/min · Reinforced Iron Plate`,
+				`1×${this.rateFormatter.clock(100)}% → 20/min · Bolted Iron Plate`];
+		}
 		if (this.graph.machineDisplay === 'decimal' || this.graph.machineDisplay === 'percent') {
 			return [];
 		}

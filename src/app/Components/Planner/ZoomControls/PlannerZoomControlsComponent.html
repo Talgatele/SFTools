@@ -1,3 +1,6 @@
+<button class="zb" type="button" aria-label="Machine grouping" [attr.aria-pressed]="machineGroupingEnabled"
+	[tooltip]="machineGroupingEnabled ? 'Show machine totals' : 'Group machines by output connection'"
+	placement="right" (click)="toggleMachineGrouping()"><fa-icon [icon]="faLayerGroup"></fa-icon></button>
 <button class="zb" type="button" [tooltip]="'Undo' + hotkeys.suffix('planner.undo')" placement="right" [disabled]="!history.canUndo()" (click)="undo()"><fa-icon [icon]="faArrowRotateLeft"></fa-icon></button>
 <button class="zb" type="button" [tooltip]="'Redo' + hotkeys.suffix('planner.redo')" placement="right" [disabled]="!history.canRedo()" (click)="redo()"><fa-icon [icon]="faArrowRotateRight"></fa-icon></button>
 <button class="zb" type="button" [tooltip]="'Zoom in' + hotkeys.suffix('planner.zoomIn')" placement="right" (click)="zoomIn()"><fa-icon [icon]="faPlus"></fa-icon></button>

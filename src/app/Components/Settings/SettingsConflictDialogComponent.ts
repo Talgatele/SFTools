@@ -47,7 +47,8 @@ const GRAPH_LABELS: Record<Exclude<keyof GraphSettings, 'nodeAccentColors'>, Set
 	machineDisplay: {
 		label: 'Machine count display',
 		format: CHOICE({
-			'total-and-groups': 'Machine total and groups',
+			'output-groups': 'Groups by output connection',
+			'stored-groups': 'Machine total and groups',
 			'decimal': 'Decimal machine count',
 			'percent': 'Total clock percentage',
 			'groups-only': 'Machine groups only',

@@ -1,1 +1,1 @@
-export type MachineDisplayMode = 'total-and-groups' | 'decimal' | 'percent' | 'groups-only';
+export type MachineDisplayMode = 'output-groups' | 'stored-groups' | 'decimal' | 'percent' | 'groups-only';

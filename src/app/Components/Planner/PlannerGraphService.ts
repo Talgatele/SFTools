@@ -25,6 +25,9 @@ import {RateFormatter} from '@src/Model/RateFormatter';
 import {Graph} from '@src/Model/Planner/Graph/Graph';
 import {GraphEdge} from '@src/Model/Planner/Graph/GraphEdge';
 import {GraphEdgeBuilder} from '@src/Model/Planner/Graph/GraphEdgeBuilder';
+import {OutputMachineGroup, outputMachineGroups} from '@src/Model/Planner/Graph/OutputMachineGroups';
+import {ClockSpeedResolver} from '@src/Model/Planner/ClockSpeedResolver';
+import {MachineGroupNormalizer} from '@src/Model/Planner/MachineGroupNormalizer';
 import {GraphLayoutResolver} from '@src/Model/Planner/GraphLayoutResolver';
 import {GraphLayoutSettings} from '@src/Model/Planner/GraphLayoutSettings';
 import {GraphMetrics} from '@src/Model/Planner/Graph/GraphMetrics';
@@ -133,6 +136,7 @@ const RECIPE_STATS_Y = 50;
 const RECIPE_STATS_LINE_HEIGHT = 17;
 const RECIPE_BOTTOM_PADDING = 10;
 const RECIPE_MAX_WIDTH = 360;
+const RECIPE_OUTPUT_GROUP_MAX_WIDTH = 440;
 const RECIPE_NAME_CHAR_WIDTH = 9.8;
 const RECIPE_BOLD_CHAR_WIDTH = 8.1;
 const RECIPE_STATS_CHAR_WIDTH = 7.4;
@@ -429,6 +433,7 @@ export class PlannerGraphService implements OnDestroy
 	private readonly pendingZChanges = new Map<string, {cell: Cell; zIndex: number | null}>();
 	private zChangeScheduled = false;
 	private parallelOffsets = new Map<GraphEdge, GraphPoint>();
+	private outputGroups = new Map<string, OutputMachineGroup[]>();
 
 	private readonly selectedNodesSignal = signal<Node[]>([]);
 	public readonly selectedNodes: Signal<Node[]> = this.selectedNodesSignal.asReadonly();
@@ -466,6 +471,8 @@ export class PlannerGraphService implements OnDestroy
 		private readonly panelLayout: PanelLayoutService,
 		private readonly edgeBuilder: GraphEdgeBuilder,
 		private readonly reconciler: GraphReconciler,
+		private readonly machineGroups: MachineGroupNormalizer,
+		private readonly clockSpeeds: ClockSpeedResolver,
 		private readonly nodeTooltip: PlannerNodeTooltipService,
 		private readonly actions: PlannerActionsService,
 		private readonly planManager: PlanManager,
@@ -518,6 +525,7 @@ export class PlannerGraphService implements OnDestroy
 			return;
 		}
 		const settings = this.graphLayout.resolve(layoutSettings);
+		const outputGroups = this.resolveOutputGroups(nodes, edges);
 
 		const nodeIds = new Set(nodes.map(node => node.id));
 		const layoutEdges = edges.filter(e => nodeIds.has(e.sourceId) && nodeIds.has(e.targetId));
@@ -554,7 +562,7 @@ export class PlannerGraphService implements OnDestroy
 			},
 			children: nodes.map(node => ({
 				id: node.id,
-				...this.sizeFor(node),
+				...this.sizeFor(node, outputGroups),
 			})),
 			edges: elkEdges,
 		};
@@ -592,6 +600,7 @@ export class PlannerGraphService implements OnDestroy
 
 		this.warningsById = this.reconciler.computeWarnings(graph);
 		const x6Graph = this.createGraph(container);
+		this.outputGroups = this.resolveOutputGroups(graph.nodes, graph.edges);
 
 		// Before addEdge, so edges between done nodes fade too.
 		this.doneNodeIds = new Set(graph.nodes.filter(node => node.done).map(node => node.id));
@@ -640,6 +649,7 @@ export class PlannerGraphService implements OnDestroy
 		this.x6Graph = null;
 		this.selection = null;
 		this.warningsById = new Map();
+		this.outputGroups.clear();
 		this.selectedNodesSignal.set([]);
 		this.warningEntriesSignal.set([]);
 	}
@@ -907,7 +917,11 @@ export class PlannerGraphService implements OnDestroy
 		this.touchedEdgeId = null;
 		this.touchGestures?.detach();
 		this.touchGestures = null;
+		// X6 restores the container's original inline style on dispose. The Graph tab owns these two values.
+		const {visibility, pointerEvents} = container.style;
 		this.x6Graph?.dispose();
+		container.style.visibility = visibility;
+		container.style.pointerEvents = pointerEvents;
 
 		const x6Graph = new X6Graph({
 			container,
@@ -2348,9 +2362,19 @@ export class PlannerGraphService implements OnDestroy
 		return this.iconUrls.url(hash, 64) ?? '';
 	}
 
-	private sizeFor(node: Node): {width: number; height: number}
+	private resolveOutputGroups(nodes: Node[], edges: GraphEdge[]): Map<string, OutputMachineGroup[]>
 	{
-		const base = this.baseSizeFor(node);
+		if (this.settings.graph().machineDisplay !== 'output-groups') {
+			return new Map();
+		}
+		const settings = this.planManager.activeSettings();
+		return outputMachineGroups(nodes, edges, this.machineGroups,
+			node => this.clockSpeeds.forRecipeIn(settings, node.recipe, node.machine));
+	}
+
+	private sizeFor(node: Node, outputGroups = this.outputGroups): {width: number; height: number}
+	{
+		const base = this.baseSizeFor(node, outputGroups);
 		const scale = this.nodeScale();
 		return {width: base.width * scale, height: base.height * scale};
 	}
@@ -2380,15 +2404,17 @@ export class PlannerGraphService implements OnDestroy
 		return display === 'decimal' || display === 'percent';
 	}
 
-	private baseSizeFor(node: Node): {width: number; height: number}
+	private baseSizeFor(node: Node, outputGroups: Map<string, OutputMachineGroup[]>): {width: number; height: number}
 	{
 		if (node instanceof SubplanNode) {
 			return this.subplanSize(node);
 		}
 		if (node instanceof RecipeNode) {
-			const stats = this.recipeStats(node);
+			const branches = outputGroups.get(node.id);
+			const {machines, stats} = this.recipeDisplay(node, branches);
 			const sloopExtra = stats !== '' && node.groups.some(group => group.sloops > 0) ? STAT_SLOOP_SIZE + STAT_SLOOP_GAP : 0;
-			return this.statLinesSize(node.getDisplayName(), this.machinesLine(node), stats, sloopExtra, this.horizontalPadding(node));
+			return this.statLinesSize(node.getDisplayName(), machines, stats, sloopExtra, this.horizontalPadding(node),
+				branches ? RECIPE_OUTPUT_GROUP_MAX_WIDTH : RECIPE_MAX_WIDTH);
 		}
 		if (node instanceof SinkNode) {
 			return this.statLinesSize(node.getDisplayName(), this.sinkPointsLine(node), this.sinkStats(node));
@@ -2424,7 +2450,8 @@ export class PlannerGraphService implements OnDestroy
 		return this.hasLeftIcon(node) ? TEXT_LEFT_INSET + TEXT_RIGHT_PAD : RECIPE_TEXT_PADDING_X;
 	}
 
-	private statLinesSize(name: string, boldLine: string, stats: string, statsExtra = 0, horizontalPadding = RECIPE_TEXT_PADDING_X): {width: number; height: number}
+	private statLinesSize(name: string, boldLine: string, stats: string, statsExtra = 0, horizontalPadding = RECIPE_TEXT_PADDING_X,
+		maxWidth = RECIPE_MAX_WIDTH): {width: number; height: number}
 	{
 		const lines = stats === '' ? [] : stats.split('\n');
 		const height = Math.max(NODE_HEIGHT, RECIPE_STATS_Y + RECIPE_STATS_LINE_HEIGHT * lines.length + RECIPE_BOTTOM_PADDING);
@@ -2433,7 +2460,7 @@ export class PlannerGraphService implements OnDestroy
 			boldLine.length * RECIPE_BOLD_CHAR_WIDTH,
 			...lines.map(line => line.length * RECIPE_STATS_CHAR_WIDTH + statsExtra),
 		);
-		const width = Math.min(RECIPE_MAX_WIDTH, Math.max(NODE_WIDTH, Math.ceil(textWidth + horizontalPadding)));
+		const width = Math.min(maxWidth, Math.max(NODE_WIDTH, Math.ceil(textWidth + horizontalPadding)));
 		return {width, height};
 	}
 
@@ -2450,7 +2477,7 @@ export class PlannerGraphService implements OnDestroy
 			return {...colors, name: node.getDisplayName(), stats: this.subplanStats(node), machines: '', ...icons};
 		}
 		if (node instanceof RecipeNode) {
-			return {...colors, name: node.getDisplayName(), stats: this.recipeStats(node), machines: this.machinesLine(node), ...icons};
+			return {...colors, name: node.getDisplayName(), ...this.recipeDisplay(node, this.outputGroups.get(node.id)), ...icons};
 		}
 		if (node instanceof GeneratorNode) {
 			return {...colors, name: node.getDisplayName(), stats: this.generatorStats(node), machines: '', ...icons};
@@ -2746,12 +2773,27 @@ export class PlannerGraphService implements OnDestroy
 			?? 100;
 	}
 
-	private recipeStats(node: RecipeNode): string
+	private recipeDisplay(node: RecipeNode, branches?: OutputMachineGroup[]): Pick<NodeStyle, 'machines' | 'stats'>
 	{
-		if (this.singleLineMachines()) {
-			return '';
+		if (branches) {
+			const count = branches.reduce((sum, {groups}) => sum + groups.reduce((subtotal, group) => subtotal + group.machines, 0), 0);
+			const maxChars = Math.floor((RECIPE_OUTPUT_GROUP_MAX_WIDTH - this.horizontalPadding(node)) / RECIPE_STATS_CHAR_WIDTH);
+			const stats = branches.map(({groups, amount, target}) => {
+				const rate = this.rateFormatter.rate(amount, node.outputs[0].item);
+				const clocks = groups.map(group => `${group.machines}×${this.rateFormatter.clock(group.clockSpeed)}%`).join(' + ');
+				const prefix = `${clocks} → ${rate} · `;
+				const name = (target instanceof SubplanNode ? this.subplanDisplayName(target) : target.getDisplayName())
+					.replace(/^Alternate: /, '');
+				const available = maxChars - prefix.length;
+				return available < 2 ? prefix.slice(0, -3)
+					: prefix + (name.length > available ? name.slice(0, available - 1) + '…' : name);
+			}).join('\n');
+			return {machines: `${count}× ${node.machine.name} · Suggested groups`, stats};
 		}
-		return node.groups.map(group => this.groupStatLine(group)).join('\n');
+		return {
+			machines: this.machinesLine(node),
+			stats: this.singleLineMachines() ? '' : node.groups.map(group => this.groupStatLine(group)).join('\n'),
+		};
 	}
 
 	private labelBlockOffset(stats: string, height: number): number
