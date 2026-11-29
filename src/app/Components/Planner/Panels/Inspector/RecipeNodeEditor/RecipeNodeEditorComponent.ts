@@ -16,6 +16,7 @@ import {IORateDraft} from '@src/Components/Planner/Panels/Inspector/RecipeNodeEd
 import {MachineGroupDraft} from '@src/Components/Planner/Panels/Inspector/RecipeNodeEditor/MachineGroupDraft';
 import {Building} from '@src/Model/Data/Entities/Building';
 import {Formulas} from '@src/Model/Planner/Formulas';
+import {OutputMachineGroup} from '@src/Model/Planner/Graph/OutputMachineGroups';
 import {GroupingMode} from '@src/Model/Planner/GroupingMode';
 import {ClockSpeedResolver} from '@src/Model/Planner/ClockSpeedResolver';
 import {MachineGroupNormalizer} from '@src/Model/Planner/MachineGroupNormalizer';
@@ -97,6 +98,7 @@ export class RecipeNodeEditorComponent implements OnChanges, OnDestroy
 	];
 
 	@Input({required: true}) public node!: RecipeNode;
+	@Input() public outputGroups?: readonly OutputMachineGroup[];
 
 	public machineClassName = '';
 	public groups: MachineGroupDraft[] = [];
@@ -158,6 +160,11 @@ export class RecipeNodeEditorComponent implements OnChanges, OnDestroy
 	public get recipeIcon(): string | null
 	{
 		return this.editedNode.recipe.products[0]?.item.icon ?? null;
+	}
+
+	public outputGroupClocks(branch: OutputMachineGroup): string
+	{
+		return branch.groups.map(group => `${group.machines}× ${this.rateFormatter.clock(group.clockSpeed)}%`).join(' + ');
 	}
 
 	public get lockTooltip(): string

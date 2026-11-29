@@ -13,7 +13,7 @@
 	</div>
 } @else if (singleRecipeNode(); as node) {
 	<fieldset class="border-0 p-0 m-0" [disabled]="readOnly()">
-		<recipe-node-editor [node]="node"></recipe-node-editor>
+		<recipe-node-editor [node]="node" [outputGroups]="plannerGraph.outputGroupsFor(node.id)"></recipe-node-editor>
 	</fieldset>
 } @else if (singleSubplanNode(); as node) {
 	<!-- No disabled fieldset here: a read-only plan's subplans can still be opened, so the editor disables just its own fields. -->

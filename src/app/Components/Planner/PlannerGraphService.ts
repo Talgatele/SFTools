@@ -433,7 +433,7 @@ export class PlannerGraphService implements OnDestroy
 	private readonly pendingZChanges = new Map<string, {cell: Cell; zIndex: number | null}>();
 	private zChangeScheduled = false;
 	private parallelOffsets = new Map<GraphEdge, GraphPoint>();
-	private outputGroups = new Map<string, OutputMachineGroup[]>();
+	private readonly outputGroups = signal(new Map<string, OutputMachineGroup[]>());
 
 	private readonly selectedNodesSignal = signal<Node[]>([]);
 	public readonly selectedNodes: Signal<Node[]> = this.selectedNodesSignal.asReadonly();
@@ -600,7 +600,7 @@ export class PlannerGraphService implements OnDestroy
 
 		this.warningsById = this.reconciler.computeWarnings(graph);
 		const x6Graph = this.createGraph(container);
-		this.outputGroups = this.resolveOutputGroups(graph.nodes, graph.edges);
+		this.outputGroups.set(this.resolveOutputGroups(graph.nodes, graph.edges));
 
 		// Before addEdge, so edges between done nodes fade too.
 		this.doneNodeIds = new Set(graph.nodes.filter(node => node.done).map(node => node.id));
@@ -649,7 +649,7 @@ export class PlannerGraphService implements OnDestroy
 		this.x6Graph = null;
 		this.selection = null;
 		this.warningsById = new Map();
-		this.outputGroups.clear();
+		this.outputGroups.set(new Map());
 		this.selectedNodesSignal.set([]);
 		this.warningEntriesSignal.set([]);
 	}
@@ -657,6 +657,11 @@ export class PlannerGraphService implements OnDestroy
 	public nodeSize(node: Node): {width: number; height: number}
 	{
 		return this.sizeFor(node);
+	}
+
+	public outputGroupsFor(nodeId: string): readonly OutputMachineGroup[] | undefined
+	{
+		return this.outputGroups().get(nodeId);
 	}
 
 	public selectNodeById(id: string): void
@@ -2372,7 +2377,7 @@ export class PlannerGraphService implements OnDestroy
 			node => this.clockSpeeds.forRecipeIn(settings, node.recipe, node.machine));
 	}
 
-	private sizeFor(node: Node, outputGroups = this.outputGroups): {width: number; height: number}
+	private sizeFor(node: Node, outputGroups = this.outputGroups()): {width: number; height: number}
 	{
 		const base = this.baseSizeFor(node, outputGroups);
 		const scale = this.nodeScale();
@@ -2477,7 +2482,7 @@ export class PlannerGraphService implements OnDestroy
 			return {...colors, name: node.getDisplayName(), stats: this.subplanStats(node), machines: '', ...icons};
 		}
 		if (node instanceof RecipeNode) {
-			return {...colors, name: node.getDisplayName(), ...this.recipeDisplay(node, this.outputGroups.get(node.id)), ...icons};
+			return {...colors, name: node.getDisplayName(), ...this.recipeDisplay(node, this.outputGroups().get(node.id)), ...icons};
 		}
 		if (node instanceof GeneratorNode) {
 			return {...colors, name: node.getDisplayName(), stats: this.generatorStats(node), machines: '', ...icons};

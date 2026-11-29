@@ -9,7 +9,10 @@ import {SettingsDefaults} from '../src/app/Model/Settings/SettingsDefaults.ts';
 
 const item = {className: 'IronIngot', name: 'Iron Ingot'};
 const machine = {canOverclock: true, manufacturingSpeed: 1, sloopSlots: 2, sloopBoost: 1};
-const recipe = {name: 'Iron Alloy Ingot', time: 12, ingredients: [], products: [{item, amount: 15}]};
+const ironOre = {className: 'IronOre', name: 'Iron Ore'};
+const copperOre = {className: 'CopperOre', name: 'Copper Ore'};
+const recipe = {name: 'Iron Alloy Ingot', time: 12,
+	ingredients: [{item: ironOre, amount: 8}, {item: copperOre, amount: 2}], products: [{item, amount: 15}]};
 const normalizer = new MachineGroupNormalizer();
 
 function split(amounts, {sloops = 0, products = recipe.products, clock = 100} = {}) {
@@ -40,6 +43,15 @@ test('keeps exact full groups and shifts work to a remainder below the minimum c
 		{machines: 1, clockSpeed: 99.5, sloops: 0},
 		{machines: 1, clockSpeed: 1, sloops: 0},
 	]);
+});
+
+test('scales each ingredient to the branch output rate', () => {
+	const groups = split([220, 200, 480]);
+	assert.deepEqual(groups[2].inputs, [{item: ironOre, amount: 256}, {item: copperOre, amount: 64}]);
+	for (const [index, expected] of [480, 120].entries()) {
+		const allocated = groups.reduce((sum, branch) => sum + branch.inputs[index].amount, 0);
+		assert.ok(Math.abs(allocated - expected) < 1e-9);
+	}
 });
 
 test('only suggests groups for a fully routed single output with independently attainable rates', () => {

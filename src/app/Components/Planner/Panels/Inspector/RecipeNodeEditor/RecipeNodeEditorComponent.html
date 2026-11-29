@@ -93,6 +93,34 @@
 		</div>
 	</div>
 
+	@if (outputGroups?.length) {
+		<div class="card">
+			<div class="card-header fw-semibold py-1 px-2">Suggested groups by output</div>
+			@for (branch of outputGroups; track branch) {
+				<div class="px-2 py-2 border-bottom border-secondary small">
+					<div class="fw-semibold">{{ branch.target.getDisplayName() }}</div>
+					<div class="text-secondary mb-1">{{ outputGroupClocks(branch) }}</div>
+					<div class="d-flex flex-wrap gap-2">
+						<div class="flex-fill">
+							<div class="text-secondary">Inputs</div>
+							<ul class="list-unstyled mb-0">
+								@for (input of branch.inputs; track $index) {
+									<li>{{ rateFormatter.rate(input.amount, input.item) }} {{ input.item.name }}</li>
+								} @empty {
+									<li>None</li>
+								}
+							</ul>
+						</div>
+						<div class="flex-fill">
+							<div class="text-secondary">Output</div>
+							<div>{{ rateFormatter.rate(branch.amount, node.outputs[0].item) }} {{ node.outputs[0].item.name }}</div>
+						</div>
+					</div>
+				</div>
+			}
+		</div>
+	}
+
 	<div class="card">
 		<div class="card-header d-flex align-items-center gap-2 py-1 px-2">
 			<span class="fw-semibold flex-grow-1 text-truncate d-inline-flex align-items-center gap-2">Machine groups <help-button topic="planner.machine-groups"/></span>

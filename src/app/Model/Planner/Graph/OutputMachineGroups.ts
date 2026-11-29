@@ -1,4 +1,5 @@
 import {GraphEdge} from '@src/Model/Planner/Graph/GraphEdge';
+import {ItemAmount} from '@src/Model/Data/Entities/Parts/ItemAmount';
 import {Formulas} from '@src/Model/Planner/Formulas';
 import {MachineGroupNormalizer} from '@src/Model/Planner/MachineGroupNormalizer';
 import {MachineGroup} from '@src/Model/Planner/Solver/Response/MachineGroup';
@@ -10,6 +11,7 @@ export interface OutputMachineGroup
 	readonly groups: MachineGroup[];
 	readonly amount: number;
 	readonly target: Node;
+	readonly inputs: ItemAmount[];
 }
 
 /** Suggest dedicated machines only where each group can run independently on one output. */
@@ -46,7 +48,8 @@ export function outputMachineGroups(
 		}
 		const clock = normalizer.roundClock(clockFor(node));
 		const outputGroups = branches.flatMap(branch => {
-			const target = node.target * (branch.amount / output.maxAmount);
+			const share = branch.amount / output.maxAmount;
+			const target = node.target * share;
 			let groups = normalizer.generateForTarget(target, clock, 0, 'underclock-last');
 			// Make room for a 1% last machine by slowing just one other machine if possible.
 			if (groups.some(group => group.clockSpeed > clock) || Formulas.groupCapacity(groups) - target > 1.01e-6) {
@@ -66,7 +69,8 @@ export function outputMachineGroups(
 			if (target < machines / 100 - 1e-9) {
 				return [];
 			}
-			return [{groups, amount: branch.amount, target: nodesById.get(branch.targetId)!}];
+			const inputs = node.inputs.map(({item, maxAmount}) => ({item, amount: maxAmount * share}));
+			return [{groups, amount: branch.amount, target: nodesById.get(branch.targetId)!, inputs}];
 		});
 		if (outputGroups.length === branches.length) {
 			result.set(node.id, outputGroups);

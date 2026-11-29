@@ -31,7 +31,7 @@ export class PlannerInspectorComponent
 	public readonly readOnlyNote: Signal<string>;
 
 	public constructor(
-		plannerGraph: PlannerGraphService,
+		public readonly plannerGraph: PlannerGraphService,
 		planManager: PlanManager,
 	)
 	{
