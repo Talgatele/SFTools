@@ -329,20 +329,19 @@ export class PlannerComponent implements AfterViewInit, OnDestroy, HotkeyItemSou
 
 		panelLayout.applyLayout(this.settings.panels());
 
-		// Restored panel layouts may leave the calculator closed. Selecting a plan should always bring its contents into view.
+		// Wait for the selected plan to load. Edits to the same plan should keep the user's current tab.
+		const loadedPlanId = computed(() => this.planManager.activePlan()?.id ?? null);
 		effect(() => {
-			const planId = this.planManager.activePlanId();
+			const planId = loadedPlanId();
 			const folderId = this.planManager.activeFolderId();
 			if (planId === null && folderId === null) return;
 
-			untracked(() => this.panelLayout.focusPanel('calculator'));
-			const emptyPlanOnGraphTab = untracked(() => {
+			untracked(() => {
 				const plan = this.planManager.activePlan();
-				return this.calculatorTabs.activeTab() === 'graph' && (plan?.graph?.nodes.length ?? 0) === 0;
+				const hasGraph = (plan?.graph?.nodes.length ?? 0) > 0 && !this.planManager.activePlanReadOnly();
+				this.calculatorTabs.setActiveTab(hasGraph ? 'graph' : 'request');
+				this.panelLayout.focusPanel('calculator');
 			});
-			if (emptyPlanOnGraphTab) {
-				this.calculatorTabs.setActiveTab('request');
-			}
 		});
 
 		this.registerHotkeys();
