@@ -17,7 +17,7 @@ RUN apt-get update \
     && apt-get purge -y --auto-remove $PHPIZE_DEPS libc6-dev linux-libc-dev curl \
     && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
-    && a2enmod deflate headers rewrite
+    && a2enmod deflate headers rewrite proxy proxy_http
 COPY docker/php.ini /usr/local/etc/php/conf.d/sftools.ini
 COPY docker/apache.conf /etc/apache2/conf-available/sftools.conf
 RUN a2enconf sftools

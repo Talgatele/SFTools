@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+php /usr/local/lib/sftools/game-api-config.php
+chgrp www-data config/local.neon
+find www/data -type d -exec chown www-data:www-data {} +
+su -s /bin/sh www-data -c 'php bin/console orm:schema-tool:update --force'
+exec apache2-foreground

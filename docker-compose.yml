@@ -1,3 +1,6 @@
+include:
+  - docker-compose.game-api.yml
+
 services:
   sftools:
     build:
@@ -6,6 +9,8 @@ services:
     environment:
       SFTOOLS_PASSWORD: ${SFTOOLS_PASSWORD:?Set SFTOOLS_PASSWORD in .env (at least 12 characters)}
       SFTOOLS_ORIGIN: ${SFTOOLS_ORIGIN:-http://localhost:8080}
+    depends_on:
+      - game-api
     volumes:
       - sftools-data:/var/lib/sftools
     ports:

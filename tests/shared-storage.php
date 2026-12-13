@@ -32,7 +32,7 @@ $stop = static function () use (&$process): void {
 	if (is_resource($process)) { proc_terminate($process); proc_close($process); $process = null; }
 };
 $request = static function (string $method, string $action, mixed $body = null, string $cookie = '', string $csrf = '', ?string $requestOrigin = 'default') use ($address, $origin): array {
-	$headers = ['Content-Type: application/json'];
+	$headers = ['Content-Type: application/json', 'Host: ' . parse_url($origin, PHP_URL_HOST)];
 	if ($requestOrigin !== null) $headers[] = 'Origin: ' . ($requestOrigin === 'default' ? $origin : $requestOrigin);
 	if ($cookie !== '') $headers[] = 'Cookie: ' . $cookie;
 	if ($csrf !== '') $headers[] = 'X-SFTOOLS-CSRF: ' . $csrf;

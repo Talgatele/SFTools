@@ -8,11 +8,6 @@ Require all granted
 # index.html. "/" is a directory, so the front controller below never sees it - DirectoryIndex does.
 DirectoryIndex index.php index.html
 
-# Where index.php asks for the metadata (GET /v1/meta).
-<IfModule mod_env.c>
-	SetEnv SFTOOLS_API_URL https://api.new.satisfactorytools.com
-</IfModule>
-
 # The beta host is marked noindex so it does not compete with the real site; moot after the move.
 <IfModule mod_setenvif.c>
 	SetEnvIf Host ^new\. SFTOOLS_BETA_HOST

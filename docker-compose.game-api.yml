@@ -1,0 +1,34 @@
+services:
+  game-db:
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: sftools
+      MARIADB_USER: sftools
+      MARIADB_PASSWORD: ${SFTOOLS_DB_PASSWORD:?Set SFTOOLS_DB_PASSWORD in .env}
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+    volumes:
+      - game-db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+  game-api:
+    build:
+      context: .
+      dockerfile: docker/game-api.Dockerfile
+    environment:
+      SFTOOLS_DB_PASSWORD: ${SFTOOLS_DB_PASSWORD:?Set SFTOOLS_DB_PASSWORD in .env}
+      SFTOOLS_API_SECRET: ${SFTOOLS_API_SECRET:?Set SFTOOLS_API_SECRET in .env}
+      SFTOOLS_ORIGIN: http://localhost:${SFTOOLS_PORT:-8080},${SFTOOLS_ORIGIN:-http://localhost:8080},https://satisfactory.bitstacker.dev
+      SFTOOLS_PUBLIC_ORIGIN: ${SFTOOLS_PUBLIC_ORIGIN:-https://satisfactory.bitstacker.dev}
+    volumes:
+      - game-data:/opt/game-api/www/data
+    depends_on:
+      game-db:
+        condition: service_healthy
+    restart: unless-stopped
+volumes:
+  game-db:
+  game-data:

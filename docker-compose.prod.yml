@@ -1,4 +1,7 @@
 # Standalone home-server stack. Do not merge with docker-compose.yml (it publishes a port).
+include:
+  - docker-compose.game-api.yml
+
 services:
   sftools:
     build:
@@ -7,6 +10,8 @@ services:
     environment:
       SFTOOLS_PASSWORD: ${SFTOOLS_PASSWORD:?Set SFTOOLS_PASSWORD in .env (at least 12 characters)}
       SFTOOLS_ORIGIN: https://satisfactory.bitstacker.dev
+    depends_on:
+      - game-api
     volumes:
       - sftools-data:/var/lib/sftools
     restart: unless-stopped

@@ -4,13 +4,14 @@ The container builds the Angular frontend and serves the production bundle throu
 The PHP layer supplies link-preview metadata and a private SQLite-backed plan library;
 application routes fall back to Angular. Plans and custom-version references persist on the
 `sftools-data` volume and are shared across devices after library-password sign-in. Display
-settings stay in each browser. Public game data, mod listings, and shared links still use the
-production API configured in `src/env/env.prod.ts`. See [shared library setup](shared-library.md).
+settings stay in each browser. Apache routes `/game-api/` to a separate local instance of
+[ToolsApi](https://github.com/SatisfactoryTools/ToolsApi), backed by MariaDB. The official
+hosted API rejects requests from forks. See [shared library setup](shared-library.md).
 
 ## Prerequisites
 
 - Docker Engine or Docker Desktop
-- Docker Compose
+- Docker Compose 2.20.3 or newer
 
 ## Run with Docker Compose
 
@@ -19,7 +20,9 @@ From the repository root:
 ```bash
 cp -n .env.example .env
 # Set SFTOOLS_PASSWORD in .env (at least 12 characters).
-docker compose up --build
+# Set SFTOOLS_DB_PASSWORD and SFTOOLS_API_SECRET to separate random strings.
+# For example, run openssl rand -hex 32 once per value.
+docker compose up -d --build
 ```
 
 Open <http://localhost:8080/>. Stop the container with:
@@ -30,6 +33,26 @@ docker compose down
 
 If port 8080 is already in use, set `SFTOOLS_PORT` to another host port and set
 `SFTOOLS_ORIGIN=http://localhost:YOUR_PORT` in `.env` before starting Compose.
+
+### Import game versions
+
+Start the stack before importing. From a local Satisfactory installation, use
+`CommunityResources/Docs/en-US.json` and the `buildid` from Steam's
+`steamapps/appmanifest_526870.acf`. Replace the path and build ID below.
+
+```bash
+docker compose cp "/path/to/Satisfactory/CommunityResources/Docs/en-US.json" game-api:/tmp/en-US.json
+docker compose exec --user www-data game-api php /usr/local/lib/sftools/import-game-data.php /tmp/en-US.json BUILD_ID
+curl -fsS http://localhost:8080/game-api/v1/versions
+```
+
+The import creates the standard and FICSMAS game versions. You can pass the game's
+display version after the build ID if known. Repeat for each build you want to serve.
+This Docs-only import has recipe, item, building and schematic data. Item textures,
+map imagery and generated world nodes require the separate
+[AssetsExtractor pipeline](https://github.com/SatisfactoryTools/AssetsExtractor).
+Existing plans are keyed by the original API's version IDs. The new API issues its
+own IDs, so old plans do not automatically attach to the imported versions.
 
 ## Home server: Caddy + Cloudflare Tunnel
 
@@ -106,10 +129,11 @@ healthy but the site returns 404, check that the hostname and any Host override 
 --tail=100 sftools caddy cloudflared` and container health in `ps`.
 
 The production frontend URL and link-preview allowlist use `satisfactory.bitstacker.dev`.
-The external game-data API remains `https://api.new.satisfactorytools.com`; this stack
-does not include that backend. Its versions endpoint returned `Access-Control-Allow-Origin: *`
-when checked with the new origin on 23 October 2026. Plans stored on another domain must be exported and imported on the new
-domain because browser storage is scoped to the origin.
+Set the two game API secrets in the home server's `.env` before starting the stack.
+Run the game version import there using `docker compose -f docker-compose.prod.yml` in
+place of `docker compose` and verify the versions endpoint on the public hostname.
+Plans stored on another domain must be exported and imported on the new domain because
+browser storage is scoped to the origin.
 
 ### Updates and stopping
 
@@ -126,6 +150,8 @@ The `sftools-data` volume holds the private SQLite library and sessions. Contain
 and normal `down`/`up` preserve it; `down --volumes` deletes it. Caddy's state has separate
 named volumes and the tunnel configuration lives in Cloudflare. See
 [upgrading and backing up the library](shared-library.md).
+The game API also uses `game-db` and `game-data` volumes. Keep them together when
+backing up or moving the stack, and retain the database password from `.env`.
 
 ## Memory and concurrency
 

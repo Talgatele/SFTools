@@ -37,4 +37,6 @@ jobs:
         env:
           CLOUDFLARE_TUNNEL_TOKEN: configuration-validation-only
           SFTOOLS_PASSWORD: configuration-validation-only
+          SFTOOLS_DB_PASSWORD: configuration-validation-only
+          SFTOOLS_API_SECRET: configuration-validation-only-api-secret
         run: docker compose -f docker-compose.prod.yml config --quiet
