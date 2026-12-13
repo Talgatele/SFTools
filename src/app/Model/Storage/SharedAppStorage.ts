@@ -385,7 +385,7 @@ export class SharedAppStorage extends AppStorage
 			}
 			this.backup();
 			if (changed.length > 0) this.changes.next(changed);
-			this.setState('saved', 'Plans saved to server · syncing every 10 seconds');
+			this.setState('saved', 'Plans saved to server. Syncing every 10 seconds');
 		} catch { /* Keep the loaded library and drafts intact when a background request fails. */ }
 		finally { this.checking = false; }
 	}

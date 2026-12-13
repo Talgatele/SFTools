@@ -52,7 +52,26 @@ This Docs-only import has recipe, item, building and schematic data. Item textur
 map imagery and generated world nodes require the separate
 [AssetsExtractor pipeline](https://github.com/SatisfactoryTools/AssetsExtractor).
 Existing plans are keyed by the original API's version IDs. The new API issues its
-own IDs, so old plans do not automatically attach to the imported versions.
+own IDs. After importing the game data, list the version IDs in the existing plan
+library. On the home server use `docker compose -f docker-compose.prod.yml` in place
+of `docker compose` in these commands.
+
+```bash
+docker compose exec -T sftools php /usr/local/lib/sftools/migrate-plan-versions.php --list
+```
+
+Match the old IDs to the standard and FICSMAS versions before running the migration.
+The destination slugs come from `/game-api/v1/versions`. For build 27064678:
+
+```bash
+docker compose exec -T sftools php /usr/local/lib/sftools/migrate-plan-versions.php \
+  OLD_STANDARD_ID=stable-27064678 OLD_FICSMAS_ID=stable-27064678-ficsmas
+```
+
+Review the counts, then repeat with `--apply` before the mappings. The command copies
+plans and folders with their original IDs, keeps the source records, and cancels
+the transaction if a destination already has a different entry with the same ID.
+Refresh the library to pick up the migrated plans.
 
 ## Home server: Caddy + Cloudflare Tunnel
 

@@ -25,5 +25,6 @@ RUN mkdir -p /var/lib/sftools && chown www-data:www-data /var/lib/sftools && chm
 
 COPY --from=build /app/dist/ /var/www/html/
 COPY deploy/web/ /var/www/html/
+COPY docker/migrate-plan-versions.php /usr/local/lib/sftools/
 
 EXPOSE 80
